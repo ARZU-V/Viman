@@ -1,0 +1,44 @@
+# Environment variables and local secrets
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+secrets/
+**/secrets/
+
+# JavaScript dependencies and generated output
+**/node_modules/
+**/dist/
+**/build/
+**/.vite/
+**/coverage/
+
+# Go build output and local binaries
+*.exe
+*.test
+*.out
+/backend/viman
+/backend/server
+/backend/agent
+
+# Local databases, logs, and runtime data
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+/backend/data/repos/*
+!/backend/data/repos/.gitkeep
+
+# Local editor and operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/*.local.*

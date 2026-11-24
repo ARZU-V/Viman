@@ -1,0 +1,7 @@
+# Local configuration and credentials
+.env
+*.pem
+*.key
+
+# Local runtime data
+/data/

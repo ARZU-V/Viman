@@ -1,0 +1,24 @@
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "motion": "^14.14.0",
+    "preact": "^11.1.1",
+    "preact-in-motion": "^0.2.9",
+    "react-router-dom": "^7.18.5",
+    "tailwindcss": "^4.3.5",
+    "wouter-preact": "^3.13.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "vite": "^8.3.6"
+  }
+}
