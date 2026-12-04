@@ -42,3 +42,6 @@ Thumbs.db
 Desktop.ini
 .idea/
 .vscode/*.local.*
+
+# Demo video source (Remotion project; the rendered video lives in docs/demo)
+video/

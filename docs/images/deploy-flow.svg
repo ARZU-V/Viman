@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" font-family="JetBrains Mono, Consolas, Menlo, monospace">
+  <defs>
+    <style>
+      .bg { fill: #0d0f12; }
+      .t { fill: #e8ecf3; font-size: 13px; font-weight: 700; }
+      .s { fill: #8b94a3; font-size: 11px; }
+      .w { fill: #0d0f12; font-size: 11.5px; font-weight: 700; }
+      .lane { fill: #b5bcc8; font-size: 12px; }
+      .grid { stroke: #232830; stroke-width: 1; }
+    </style>
+  </defs>
+  <rect class="bg" width="1280" height="420" rx="12"/>
+  <text x="32" y="44" fill="#ff7a1a" font-size="12" letter-spacing="2">// ZERO-DOWNTIME DEPLOY</text>
+  <text x="32" y="70" class="t" style="font-size:20px">Blue-green swap: the old version serves until the new one is proven healthy</text>
+
+  <!-- phase columns -->
+  <line class="grid" x1="200" y1="96" x2="200" y2="322"/>
+  <line class="grid" x1="460" y1="96" x2="460" y2="322"/>
+  <line class="grid" x1="860" y1="96" x2="860" y2="322"/>
+  <line class="grid" x1="880" y1="96" x2="880" y2="322"/>
+  <line class="grid" x1="1100" y1="96" x2="1100" y2="322"/>
+  <text x="208" y="112" class="s">1 · clone + build</text>
+  <text x="208" y="126" class="s">2.6 s (cached base)</text>
+  <text x="468" y="112" class="s">2 · start v2 next to v1 + health check</text>
+  <text x="468" y="126" class="s">4.7 s (test app boots in 4 s)</text>
+  <text x="888" y="112" class="s">3 · switch: Caddy reload ≈ 9 ms</text>
+  <text x="888" y="126" class="s">4 · drain v1 for 5 s</text>
+  <text x="1108" y="112" class="s">5 · remove v1</text>
+  <text x="1108" y="126" class="s">image kept</text>
+
+  <!-- lanes -->
+  <text x="32" y="168" class="lane">traffic</text>
+  <rect x="200" y="150" width="660" height="28" rx="4" fill="#3fb950"/>
+  <text x="212" y="169" class="w">every request → v1</text>
+  <rect x="860" y="150" width="20" height="28" fill="#ff7a1a"/>
+  <rect x="880" y="150" width="370" height="28" rx="4" fill="#3fb950"/>
+  <text x="892" y="169" class="w">every request → v2</text>
+
+  <text x="32" y="222" class="lane">v1 container</text>
+  <rect x="200" y="204" width="680" height="28" rx="4" fill="#24563a"/>
+  <text x="212" y="223" fill="#bff0c8" font-size="11.5" font-weight="700">serving</text>
+  <rect x="880" y="204" width="220" height="28" rx="4" fill="#1f2a24" stroke="#24563a" stroke-dasharray="4 3"/>
+  <text x="892" y="223" fill="#7ee08f" font-size="11.5">draining in-flight</text>
+  <text x="1108" y="223" class="s">removed</text>
+
+  <text x="32" y="276" class="lane">v2 container</text>
+  <rect x="200" y="258" width="260" height="28" rx="4" fill="#2c323b"/>
+  <text x="212" y="277" fill="#e8ecf3" font-size="11.5" font-weight="700">building image</text>
+  <rect x="460" y="258" width="400" height="28" rx="4" fill="#ff7a1a"/>
+  <text x="472" y="277" class="w">booting · GET / until it answers &lt; 500</text>
+  <rect x="880" y="258" width="370" height="28" rx="4" fill="#24563a"/>
+  <text x="892" y="277" fill="#bff0c8" font-size="11.5" font-weight="700">serving</text>
+
+  <!-- failure path -->
+  <rect x="32" y="340" width="1216" height="54" rx="6" fill="#1d1414" stroke="#7a2f2f"/>
+  <text x="48" y="362" fill="#ff8f8f" font-size="12.5" font-weight="700">If v2 crashes or never gets healthy:</text>
+  <text x="48" y="381" fill="#e8c4c4" font-size="11.5">v2 is removed, traffic never moves, v1 keeps serving, and the deploy shows the app's last output. Measured: 251 / 251 requests OK during a crashing release.</text>
+</svg>
