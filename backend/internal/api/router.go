@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/ARZU-V/viman/internal/github"
-	dockerrt "github.com/ARZU-V/viman/internal/runtime/docker"
+	runtimert "github.com/ARZU-V/viman/internal/runtime"
 	"github.com/ARZU-V/viman/internal/sysinfo"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -16,7 +16,7 @@ import (
 
 type Handlers struct {
 	client  *github.Client
-	runtime *dockerrt.Runtime
+	runtime runtimert.Runtime
 }
 
 type RuntimeRequest struct {
@@ -41,7 +41,7 @@ func (h *Handlers) SysInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
-func NewHandlers(client *github.Client, rt *dockerrt.Runtime) *Handlers {
+func NewHandlers(client *github.Client, rt runtimert.Runtime) *Handlers {
 	return &Handlers{
 		client:  client,
 		runtime: rt,
@@ -82,7 +82,7 @@ func (h *Handlers) RuntimeAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		res dockerrt.Result
+		res runtimert.Result
 		err error
 	)
 
@@ -125,7 +125,6 @@ func InitRouter(h *Handlers) http.Handler {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
-	// Docker image builds can exceed 10s; use per-route timeouts if needed instead of global 10s.
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", h.Health)
