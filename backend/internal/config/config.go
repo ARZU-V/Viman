@@ -15,6 +15,20 @@ type AppConfig struct {
 	Server   Server   `mapstructure:"server"`
 	Database Database `mapstructure:"database"`
 	Agent    Agent    `mapstructure:"agent"`
+	Domain   Domain   `mapstructure:"domain"`
+	Proxy    Proxy    `mapstructure:"proxy"`
+}
+
+// Domain is where deployed apps are published: <app>.<Base>.
+type Domain struct {
+	Base string `mapstructure:"base"`
+}
+
+// Proxy is the Caddy instance Viman configures through its admin API.
+type Proxy struct {
+	Enabled    bool   `mapstructure:"enabled"`
+	CaddyAdmin string `mapstructure:"caddy_admin"`
+	Listen     string `mapstructure:"listen"`
 }
 type Server struct {
 	Host string `mapstructure:"host"`
@@ -63,6 +77,11 @@ func configValidate(cfg *AppConfig) {
 			cfg.Agent.HeartbeatInterval)
 		cfg.Agent.HeartbeatInterval = 15 * time.Second
 	}
+	cfg.Domain.Base = strings.Trim(strings.ToLower(strings.TrimSpace(cfg.Domain.Base)), ".")
+	if cfg.Domain.Base == "" {
+		log.Println("domain.base is empty, using default arjit.space")
+		cfg.Domain.Base = "arjit.space"
+	}
 	if cfg.Agent.Timeout <= 0 {
 		log.Printf("agent.timeout=%v is invalid, using default 10s",
 			cfg.Agent.Timeout)
@@ -84,6 +103,10 @@ func ConfigRead() (AppConfig, error) {
 	v.SetDefault("database.path", "./data/platform.db")
 	v.SetDefault("agent.heartbeat_interval", "15s")
 	v.SetDefault("agent.timeout", "10s")
+	v.SetDefault("domain.base", "arjit.space")
+	v.SetDefault("proxy.enabled", true)
+	v.SetDefault("proxy.caddy_admin", "http://localhost:2019")
+	v.SetDefault("proxy.listen", ":80")
 	//Auto check for Env Files
 	v.AutomaticEnv()
 	v.SetEnvPrefix("env")

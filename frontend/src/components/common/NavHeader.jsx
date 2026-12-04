@@ -1,37 +1,43 @@
-import { h } from "preact";
-import "preact-in-motion";
+import { NavLink } from "react-router-dom";
 import { options } from "../../constants/list";
-import { NavLink ,useLocation} from "react-router-dom";
+import { usePlatform } from "../../hooks/usePlatform";
+
+// Overall health from GET /api/v1/platform: Docker and Caddy must both be up
+// for deploys to reach the internet.
+function systemStatus(platform, error) {
+  if (error) return { tone: "text-err", text: "Control plane unreachable" };
+  if (!platform) return { tone: "text-muted", text: "Checking systems…" };
+  const down = [];
+  if (!platform.runtime?.reachable) down.push("Docker");
+  if (platform.proxy?.enabled && !platform.proxy?.reachable) down.push("Caddy");
+  if (down.length) return { tone: "text-warn", text: `${down.join(" + ")} offline` };
+  return { tone: "text-ok", text: "All systems operational" };
+}
+
 export function NavHeader() {
-   const { pathname } = useLocation();  // ← this is what NavLink reads too
-  console.log("current path:", pathname);
+  const { data, error } = usePlatform();
+  const status = systemStatus(data, error);
+
   return (
-    <header className="sticky top-0 z-50 w-full bg-[#0b0b0b] border-b border-neutral-800 px-6 h-16 flex items-center justify-between text-neutral-200 font-mono">
-      <ul className="flex items-center gap-16 space-x-2 text-sm text-neutral-400 bg-[#121212]0 px-6 py-1.5  hover:border-neutral-700 transition">
-        {options.map((option) => (
-          <li key={option.path}>
-            <NavLink
-              to={option.path}
-              end={option.path === "/overview"} // exact match for the overview tab
-              className={({ isActive }) =>
-                isActive ? "nav-item active" : "nav-item"
-              }
-            >
-              {option.label}
-            </NavLink>
-          </li>
-        ))}
-      </ul>
-      <div className="flex items-center gap-16 space-x-2 text-sm text-neutral-400 bg-[#121212]0 px-6 py-1.5  hover:border-neutral-700 transition">
-        <div
-          className="text-green-500"
-          animate={{ opacity: [1, 0, 1] }}
-          transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-        >
-          ⬤
+    <nav className="border-b border-line bg-bg/60 backdrop-blur-sm">
+      <div className="mx-auto flex max-w-[1400px] items-center justify-between px-6">
+        <ul className="m-0 flex list-none items-center gap-12 p-0 pl-3 text-[13px]">
+          {options.map((option) => (
+            <li key={option.path}>
+              <NavLink
+                to={option.path}
+                className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+              >
+                {option.label}
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+        <div className={`flex items-center gap-2.5 text-[12px] ${status.tone}`} title={data?.proxy?.error || data?.runtime?.error || ""}>
+          <span className="dot dot-live" />
+          {status.text}
         </div>
-        <span className="text-green-500"> All things are Operational Boss</span>
       </div>
-    </header>
+    </nav>
   );
 }

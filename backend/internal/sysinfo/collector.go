@@ -60,14 +60,6 @@ func (c *Collector) Collect() (s.ServerInfo, error) {
 		UsedRAM:      ram.Used / 1024 / 1024,
 		GPUs:         gpuInfo,
 	}
-	fmt.Printf("%s\n", info.OS)
-	fmt.Printf("%d\n", info.UsedRAM)
-	fmt.Printf("%d\n", info.TotalRAM)
-	fmt.Printf("%s\n", info.Architecture)
 
-	for _, card := range info.GPUs {
-		fmt.Printf("%s\n", card.Product)
-
-	}
 	return info, nil
 }

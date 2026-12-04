@@ -1,300 +1,303 @@
 import { useEffect, useState } from "preact/hooks";
+import { postJSON } from "../lib/api";
+import { announceDeploy, claim, release } from "../lib/deployEvents";
+import { usePlatform } from "../hooks/usePlatform";
+import { DeploymentProgress, Spinner } from "./DeploymentProgress";
+import { LiftoffDialog } from "./LiftoffDialog";
+import { Icon, Modal } from "./ui";
 
+// Same rules as runtime.Slug in the backend, so the preview URL matches.
+export function slugify(s) {
+  return (s || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 63)
+    .replace(/-+$/, "");
+}
+
+/**
+ * Deploy a GitHub repository in one click:
+ *   POST /api/v1/deploy → background pipeline (clone, build, start, route)
+ *   → poll progress → https://<subdomain>.<baseDomain> is live.
+ *
+ * `repo` is a GitHub repository ({name, fullName, cloneUrl, defaultBranch})
+ * or an existing app ({name, repo, cloneUrl, branch, containerPort, subdomain})
+ * for redeploys.
+ */
 export function DeployModal({ repo, onClose }) {
-  const [tab, setTab] = useState("runtime"); // "runtime" | "podman"
-  const [status, setStatus] = useState(null); // { type, message }
-  const [busyAction, setBusyAction] = useState(null); // "build" | "start" | "stop" | null
+  const { data: platform } = usePlatform();
+  const baseDomain = platform?.baseDomain || "arjit.space";
 
-  const [form, setForm] = useState({
-    branch: repo?.defaultBranch || "main",
-    port: 3000,
-    env: "production",
-    memory: "512m",
-  });
+  const [form, setForm] = useState(null);
+  const [deployment, setDeployment] = useState(null);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [showLiftoff, setShowLiftoff] = useState(false);
+
+  // While this popup shows a deployment it "claims" it, so the global
+  // watcher does not also toast / pop a dialog for it.
+  // The component stays mounted when closed (repo = null), so release the
+  // claim as soon as the popup closes, not only on unmount.
+  useEffect(() => {
+    if (!deployment || !repo) return;
+    claim(deployment.id);
+    return () => release(deployment.id);
+  }, [deployment?.id, repo]);
 
   useEffect(() => {
-    if (repo) {
-      setForm((prev) => ({
-        ...prev,
-        branch: repo.defaultBranch || "main",
-      }));
-      setStatus(null);
-    }
+    if (!repo) return;
+    setForm({
+      subdomain: repo.subdomain || slugify(repo.name),
+      branch: repo.branch || repo.defaultBranch || "main",
+      // Empty = let the backend use the Dockerfile's EXPOSE port.
+      containerPort: String(repo.containerPort || "").replace("/tcp", ""),
+    });
+    setDeployment(null);
+    setResult(null);
+    setError(null);
+    setShowLiftoff(false);
   }, [repo]);
 
-  if (!repo) return null;
+  if (!repo || !form) return null;
 
-  const runRuntimeAction = async (action) => {
-    setBusyAction(action);
-    setStatus(null);
+  const sub = slugify(form.subdomain);
+  const publicUrl = `https://${sub || "your-app"}.${baseDomain}`;
+
+  const deploy = async () => {
+    setSubmitting(true);
+    setError(null);
+    setResult(null);
     try {
-      const res = await fetch("/api/v1/runtime", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: repo.name,
-          cloneUrl: repo.cloneUrl || repo.htmlUrl,
-          branch: form.branch,
-          containerPort: String(form.port || 80),
-          action,
-        }),
+      const d = await postJSON("/api/v1/deploy", {
+        name: repo.name,
+        repo: repo.fullName || repo.repo || repo.name,
+        cloneUrl: repo.cloneUrl,
+        branch: form.branch,
+        containerPort: form.containerPort,
+        subdomain: sub,
       });
-
-      const body = await res.json();
-      if (!res.ok || !body.ok) {
-        throw new Error(body.error || `Action "${action}" failed (HTTP ${res.status})`);
-      }
-
-      if (action === "build") {
-        setStatus({
-          type: "ok",
-          message: `Image ready: ${body.data?.imageTag || `${repo.name.toLowerCase()}:latest`}`,
-        });
-      } else if (action === "stop") {
-        setStatus({
-          type: "ok",
-          message: `Stopped container: ${body.data?.containerId || repo.name}`,
-        });
-      } else if (action === "start") {
-        const targetUrl = body.data?.url;
-        if (targetUrl) {
-          setStatus({ type: "ok", message: `Redirecting to ${targetUrl}...` });
-          window.location.assign(targetUrl);
-        } else {
-          setStatus({
-            type: "ok",
-            message: `Started container: ${body.data?.containerId || "n/a"}`,
-          });
-        }
-      }
+      announceDeploy(d);
+      setDeployment(d);
     } catch (err) {
-      setStatus({ type: "err", message: err.message });
+      setError(err.message);
     } finally {
-      setBusyAction(null);
+      setSubmitting(false);
     }
   };
 
-  const deployViaPodman = async () => {
-    setBusyAction("podman");
-    setStatus(null);
-    try {
-      const res = await fetch("/api/v1/deploy/podman", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          repoId: repo.id,
-          fullName: repo.fullName,
-          branch: form.branch,
-          port: form.port,
-        }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      setStatus({
-        type: "ok",
-        message: body.containerId
-          ? `Podman container started: ${body.containerId}`
-          : "Podman deploy triggered.",
-      });
-    } catch (err) {
-      setStatus({ type: "err", message: err.message });
-    } finally {
-      setBusyAction(null);
-    }
-  };
+  const proxyDown = platform?.proxy?.enabled && !platform?.proxy?.reachable;
+  const runtimeDown = platform && !platform.runtime?.reachable;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm font-mono"
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full max-w-lg bg-[#121212] border border-neutral-800 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+    <>
+      <Modal
+        eyebrow="DEPLOY"
+        title={repo.name}
+        subtitle={`${repo.fullName || repo.repo || ""}  ·  ${form.branch}  →  ${sub}.${baseDomain}`}
+        onClose={onClose}
+        footer={
+          deployment &&
+          result?.status === "failed" && (
+            <button
+              onClick={deploy}
+              className="btn-ghost px-4 py-2 text-[12px]"
+            >
+              <Icon.Refresh size={13} /> Retry
+            </button>
+          )
+        }
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-neutral-800">
-          <div className="min-w-0">
-            <h2 className="text-white text-sm font-semibold truncate">
-              Deploy · {repo.name}
-            </h2>
-            <p className="text-neutral-500 text-[11px] truncate">{repo.fullName}</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="text-neutral-500 hover:text-white transition-colors text-lg leading-none px-2"
-            aria-label="Close"
-          >
-            ×
-          </button>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex border-b border-neutral-800 text-xs">
-          <TabButton active={tab === "runtime"} onClick={() => setTab("runtime")}>
-            Docker Runtime
-          </TabButton>
-          <TabButton active={tab === "podman"} onClick={() => setTab("podman")}>
-            Podman CLI
-          </TabButton>
-        </div>
-
-        {/* Body */}
-        <div className="p-5 space-y-4 text-xs">
-          {tab === "runtime" && (
-            <>
-              <Field label="Branch">
+        {!deployment ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <label className="block sm:col-span-3">
+                <span className="mb-1.5 block text-[11px] text-muted">
+                  Subdomain
+                </span>
+                <div className="flex items-stretch">
+                  <input
+                    value={form.subdomain}
+                    onInput={(e) =>
+                      setForm({ ...form, subdomain: e.currentTarget.value })
+                    }
+                    className="field"
+                    spellcheck={false}
+                  />
+                  <span className="flex items-center border border-l-0 border-line bg-panel-2 px-3 text-[12px] text-muted">
+                    .{baseDomain}
+                  </span>
+                </div>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-muted">
+                  Branch
+                </span>
                 <input
                   value={form.branch}
-                  onInput={(e) => setForm({ ...form, branch: e.currentTarget.value })}
-                  className="input"
+                  onInput={(e) =>
+                    setForm({ ...form, branch: e.currentTarget.value })
+                  }
+                  className="field"
                 />
-              </Field>
-              <Field label="Container Port">
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-muted">
+                  Container port
+                </span>
                 <input
-                  type="number"
-                  value={form.port}
-                  onInput={(e) => setForm({ ...form, port: Number(e.currentTarget.value) })}
-                  className="input"
+                  value={form.containerPort}
+                  inputMode="numeric"
+                  placeholder="auto (EXPOSE)"
+                  onInput={(e) =>
+                    setForm({ ...form, containerPort: e.currentTarget.value })
+                  }
+                  className="field"
                 />
-              </Field>
-              <Field label="Environment">
-                <select
-                  value={form.env}
-                  onChange={(e) => setForm({ ...form, env: e.currentTarget.value })}
-                  className="input"
+              </label>
+              <div className="block">
+                <span className="mb-1.5 block text-[11px] text-muted">
+                  Build file
+                </span>
+                <div
+                  className="field text-muted"
+                  title="Uses the repo's Containerfile/Dockerfile. If there is none, Viman generates one with docker init, falling back to its built-in templates."
                 >
-                  <option value="production">production</option>
-                  <option value="staging">staging</option>
-                  <option value="development">development</option>
-                </select>
-              </Field>
-              <Field label="Memory limit">
-                <input
-                  value={form.memory}
-                  onInput={(e) => setForm({ ...form, memory: e.currentTarget.value })}
-                  className="input"
-                />
-              </Field>
-
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <button
-                  disabled={!!busyAction}
-                  onClick={() => runRuntimeAction("build")}
-                  className="px-3 py-2 text-xs border border-neutral-700 text-neutral-200 hover:border-orange-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {busyAction === "build" ? "Building…" : "Build Image"}
-                </button>
-
-                <button
-                  disabled={!!busyAction}
-                  onClick={() => runRuntimeAction("start")}
-                  className="px-3 py-2 text-xs font-semibold border border-orange-500/60 bg-orange-500/15 text-orange-400 hover:bg-orange-500/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {busyAction === "start" ? "Starting…" : "Start & Open"}
-                </button>
-
-                <button
-                  disabled={!!busyAction}
-                  onClick={() => runRuntimeAction("stop")}
-                  className="px-3 py-2 text-xs border border-red-900/70 text-red-400 hover:bg-red-950/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {busyAction === "stop" ? "Stopping…" : "Stop"}
-                </button>
+                  Repo's own, or generated
+                </div>
               </div>
-            </>
-          )}
-
-          {tab === "podman" && (
-            <div className="space-y-3">
-              <p className="text-neutral-400 leading-relaxed">
-                Runs the repo directly through the Go backend, which executes
-                the Podman CLI on the host:
-              </p>
-              <pre className="bg-black border border-neutral-800 p-3 text-[11px] text-emerald-400 overflow-x-auto">
-{`podman build -t ${repo.name.toLowerCase()} ./${repo.name}
-podman run -d --name ${repo.name.toLowerCase()} \\
-  -p ${form.port}:${form.port} \\
-  --memory=${form.memory} \\
-  ${repo.name.toLowerCase()}`}
-              </pre>
-              <p className="text-neutral-500 text-[11px]">
-                Endpoint: <code className="text-orange-400">POST /api/v1/deploy/podman</code>
-              </p>
             </div>
-          )}
 
-          {status && (
-            <div
-              className={`p-2 border text-[11px] break-all ${
-                status.type === "ok"
-                  ? "bg-emerald-950/30 border-emerald-900/50 text-emerald-400"
-                  : "bg-red-950/30 border-red-900/50 text-red-400"
-              }`}
-            >
-              {status.message}
+            <div className="panel flex items-center justify-between gap-4 bg-panel-2 px-4 py-3">
+              <div className="flex items-center gap-3 text-[12px]">
+                <Icon.Globe size={15} className="text-accent-text" />
+                <span className="text-muted">Will be live at</span>
+                <span className="text-ink">{publicUrl}</span>
+              </div>
+              <span className="text-[11px] text-faint">
+                via Cloudflare Tunnel → Caddy
+              </span>
             </div>
-          )}
-        </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-neutral-800">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs text-neutral-400 border border-neutral-800 hover:bg-neutral-900 transition-colors"
-          >
-            Close
-          </button>
-          {tab === "podman" && (
-            <button
-              onClick={deployViaPodman}
-              disabled={!!busyAction}
-              className="px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-black bg-orange-500 hover:bg-orange-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              {busyAction === "podman" ? "Deploying…" : "Deploy"}
-            </button>
-          )}
-        </div>
+            {(runtimeDown || proxyDown) && (
+              <div className="border border-warn/40 bg-warn/10 px-4 py-3 text-[12px] text-warn">
+                {runtimeDown && (
+                  <p>
+                    Docker is not reachable:{" "}
+                    {platform.runtime?.error || "start Docker Desktop"}.
+                  </p>
+                )}
+                {proxyDown && (
+                  <p>
+                    Caddy admin API is not reachable, so the domain step will
+                    fail. Start it with{" "}
+                    <code className="text-ink">caddy run --resume</code>.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {error && (
+              <div className="rise border border-err/50 bg-err/10 px-4 py-3 text-[12px]">
+                <p className="font-semibold text-err">Launch aborted</p>
+                <p className="mt-1 break-words text-ink/90">{error}</p>
+              </div>
+            )}
+
+            {submitting && <PreflightPanel />}
+
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-[11px] text-faint">
+                You can close this popup; progress stays in the tracker at the
+                bottom-right.
+              </p>
+              <button
+                onClick={deploy}
+                disabled={submitting || !sub || !repo.cloneUrl}
+                className="btn-primary shrink-0 px-8 py-2.5 text-[13px]"
+              >
+                {submitting ? <Spinner /> : <Icon.Rocket size={15} />}
+                {submitting
+                  ? "Pre-flight checks…"
+                  : error
+                    ? "Try again"
+                    : "Deploy"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <DeploymentProgress
+              key={deployment.id}
+              id={deployment.id}
+              onDone={(d) => {
+                setResult(d);
+                if (d.status === "live") setShowLiftoff(true);
+              }}
+            />
+            {result?.status === "live" && <LiveCard domain={result.domain} />}
+            {result?.status === "failed" && (
+              <div className="border border-err/40 bg-err/10 px-4 py-3 text-[12px] text-err">
+                {result.error}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+      {/* outside the Modal: its transform would clip a fixed-position child */}
+      {showLiftoff && result?.status === "live" && (
+        <LiftoffDialog
+          app={repo.name}
+          url={`https://${result.domain}`}
+          onClose={() => setShowLiftoff(false)}
+        />
+      )}
+    </>
+  );
+}
+
+// Shown while POST /deploy runs the backend's pre-flight checks.
+function PreflightPanel() {
+  return (
+    <div className="rise panel flex items-center gap-5 bg-panel-2 px-5 py-4">
+      <span className="preflight-rocket text-accent">
+        <Icon.Rocket size={26} />
+      </span>
+      <div className="text-[12px]">
+        <p className="text-ink">T-minus… running pre-flight checks</p>
+        <ul className="mt-1 space-y-0.5 text-muted">
+          <li className="flex items-center gap-2">
+            <Spinner className="text-accent" /> Docker engine responding
+          </li>
+          <li className="flex items-center gap-2">
+            <Spinner className="text-accent" /> Caddy proxy reachable
+          </li>
+        </ul>
       </div>
-
-      <style>{`
-        .input {
-          width: 100%;
-          background: #0a0a0a;
-          border: 1px solid #262626;
-          padding: 6px 10px;
-          color: #e5e5e5;
-          font-size: 11px;
-          outline: none;
-        }
-        .input:focus { border-color: rgba(249,115,22,0.5); }
-      `}</style>
     </div>
   );
 }
 
-function TabButton({ active, onClick, children }) {
+function LiveCard({ domain }) {
   return (
-    <button
-      onClick={onClick}
-      className={`px-4 py-2.5 uppercase tracking-wider transition-colors border-b-2 ${
-        active
-          ? "text-orange-500 border-orange-500"
-          : "text-neutral-500 border-transparent hover:text-neutral-300"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="block text-neutral-500 text-[10px] uppercase tracking-wider mb-1">
-        {label}
-      </span>
-      {children}
-    </label>
+    <div className="rise panel flex items-center justify-between gap-4 border-ok/40 bg-ok/5 px-5 py-4">
+      <div>
+        <p className="text-[11px] text-ok">// LIFTOFF</p>
+        <p className="mt-1 font-display text-[18px] text-ink">
+          Deployment is live.
+        </p>
+      </div>
+      <a
+        href={`https://${domain}`}
+        target="_blank"
+        rel="noreferrer"
+        className="btn-primary px-5 py-2 text-[12px]"
+      >
+        Open {domain} <Icon.Arrow size={12} />
+      </a>
+    </div>
   );
 }

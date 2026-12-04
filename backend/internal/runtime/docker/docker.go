@@ -1,135 +1,19 @@
+// Package docker connects Viman to a Docker Engine.
 package docker
 
 import (
-	"archive/tar"
-	"context"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
 
-	"github.com/moby/moby/api/types/network"
+	"github.com/ARZU-V/viman/internal/runtime/engine"
 	"github.com/moby/moby/client"
 )
 
-type Runtime struct {
-	cli      *client.Client
-	reposDir string
-}
-
-type Result struct {
-	ImageTag    string `json:"imageTag,omitempty"`
-	ContainerID string `json:"containerId,omitempty"`
-	URL         string `json:"url,omitempty"`
-}
-
-func New(reposDir string) (*Runtime, error) {
-	if err := os.MkdirAll(reposDir, 0o755); err != nil {
-		return nil, fmt.Errorf("mkdir repos: %w", err)
-	}
+// New connects using the standard DOCKER_HOST / DOCKER_* environment, falling
+// back to the platform default (named pipe on Windows, socket on Linux).
+func New(reposDir string) (*engine.Engine, error) {
 	cli, err := client.New(client.FromEnv, client.WithUserAgent("viman-runtime/0.1"))
 	if err != nil {
 		return nil, fmt.Errorf("docker client: %w", err)
 	}
-	return &Runtime{cli: cli, reposDir: reposDir}, nil
-}
-
-func (r *Runtime) Close() error {
-	return r.cli.Close()
-}
-
-func (r *Runtime) syncRepo(ctx context.Context, name, cloneURL, branch string) (string, error) {
-	if branch == "" {
-		branch = "main"
-	}
-	dst := filepath.Join(r.reposDir, slug(name))
-
-	if _, err := os.Stat(filepath.Join(dst, ".git")); os.IsNotExist(err) {
-		out, err := exec.CommandContext(ctx, "git", "clone", "--branch", branch, "--single-branch", cloneURL, dst).CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("git clone: %s: %w", strings.TrimSpace(string(out)), err)
-		}
-		return dst, nil
-	}
-
-	if out, err := exec.CommandContext(ctx, "git", "-C", dst, "fetch", "origin", branch).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git fetch: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-	if out, err := exec.CommandContext(ctx, "git", "-C", dst, "reset", "--hard", "origin/"+branch).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git reset: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-	return dst, nil
-}
-
-func extractHostPort(ports network.PortMap, targetPort string) string {
-	targetNum := strings.TrimSuffix(targetPort, "/tcp")
-	for p, bindings := range ports {
-		if len(bindings) == 0 {
-			continue
-		}
-		if strings.TrimSuffix(p.String(), "/tcp") == targetNum || len(ports) == 1 {
-			if !bindings[0].HostIP.IsValid() {
-				continue
-			}
-			return bindings[0].HostPort
-		}
-	}
-	return ""
-}
-
-func slug(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	return strings.NewReplacer("/", "-", "_", "-", " ", "-").Replace(s)
-}
-
-func tarDir(src string) (io.ReadCloser, error) {
-	pr, pw := io.Pipe()
-	go func() {
-		tw := tar.NewWriter(pw)
-		err := filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			rel, err := filepath.Rel(src, path)
-			if err != nil || rel == "." {
-				return err
-			}
-			if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
-				if info.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			hdr, err := tar.FileInfoHeader(info, "")
-			if err != nil {
-				return err
-			}
-			hdr.Name = filepath.ToSlash(rel)
-			if err := tw.WriteHeader(hdr); err != nil {
-				return err
-			}
-			if !info.IsDir() {
-				f, err := os.Open(path)
-				if err != nil {
-					return err
-				}
-				defer f.Close()
-				if _, err := io.Copy(tw, f); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if closeErr := tw.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			_ = pw.CloseWithError(err)
-		} else {
-			_ = pw.Close()
-		}
-	}()
-	return pr, nil
+	return engine.New("docker", cli, reposDir)
 }

@@ -18,10 +18,12 @@ func New(cfg *config.AppConfig, handler http.Handler) *Server {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	return &Server{
 		http: &http.Server{
-			Addr:         addr,
-			Handler:      handler,
-			ReadTimeout:  10 * time.Second,
-			WriteTimeout: 10 * time.Second,
+			Addr:        addr,
+			Handler:     handler,
+			ReadTimeout: 10 * time.Second,
+			// Deploys run in the background, but the legacy POST /runtime
+			// endpoint still builds inside the request, so allow it 5 minutes.
+			WriteTimeout: 6 * time.Minute,
 			IdleTimeout:  60 * time.Second,
 		},
 	}

@@ -8,3 +8,14 @@ database:
 agent:
   heartbeat_interval: 15s
   timeout: 10s
+
+# Apps are published at https://<subdomain>.<base>.
+domain:
+  base: arjit.space
+
+# Caddy routes <subdomain>.<base> to each app's container. Viman configures it
+# through the admin API; start Caddy with `caddy run --resume`.
+proxy:
+  enabled: true
+  caddy_admin: http://localhost:2019
+  listen: ":80"
