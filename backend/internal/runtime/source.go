@@ -27,6 +27,14 @@ type BuildOptions struct {
 	Name     string
 	CloneURL string
 	Branch   string
+	// Commit, when set, is the full 40-character SHA to build instead of
+	// the tip of Branch.
+	Commit string
+	// Tag is the image tag to build. <slug>:latest is always tagged too.
+	Tag string
+	// BuildArgs are passed as --build-arg; the Dockerfile has to declare a
+	// matching ARG to see them.
+	BuildArgs map[string]string
 	// Token is an optional GitHub installation token. When set it is used to
 	// clone private repositories. It is never written to disk.
 	Token string
@@ -45,6 +53,7 @@ func (o BuildOptions) log(line string) {
 
 var nonDNS = regexp.MustCompile(`[^a-z0-9-]+`)
 var dashes = regexp.MustCompile(`-{2,}`)
+var fullSHA = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 // Slug turns any name into a lowercase DNS label: a-z, 0-9 and '-', at most
 // 63 characters. The same value is used for the repo folder, the image tag,
@@ -64,12 +73,13 @@ func Slug(s string) string {
 // SourceInfo describes the commit that was checked out.
 type SourceInfo struct {
 	Path          string
-	Commit        string
+	Commit        string // short SHA
+	FullCommit    string
 	CommitMessage string
 }
 
-// SyncRepo makes reposDir/<slug> an exact copy of branch at its latest commit.
-// The first call clones; later calls fetch and hard-reset, so local edits and
+// SyncRepo makes reposDir/<slug> an exact copy of a branch tip or of one
+// commit. It shallow-fetches and hard-resets every time, so local edits and
 // leftover build files never leak into the next build.
 func SyncRepo(ctx context.Context, reposDir string, opts BuildOptions) (SourceInfo, error) {
 	name := Slug(opts.Name)
@@ -89,38 +99,54 @@ func SyncRepo(ctx context.Context, reposDir string, opts BuildOptions) (SourceIn
 		return SourceInfo{}, err
 	}
 
+	ref := branch
+	if opts.Commit != "" {
+		if !fullSHA.MatchString(opts.Commit) {
+			return SourceInfo{}, fmt.Errorf("commit must be a full 40-character SHA, got %q", opts.Commit)
+		}
+		ref = strings.ToLower(opts.Commit)
+	}
+
 	dst := filepath.Join(reposDir, name)
 	git := gitRunner{ctx: ctx, secret: opts.Token}
 
 	if _, err := os.Stat(filepath.Join(dst, ".git")); errors.Is(err, os.ErrNotExist) {
-		opts.log(fmt.Sprintf("Cloning %s (branch %s)", opts.CloneURL, branch))
-		if err := git.run("", "clone", "--depth", "1", "--branch", branch, "--single-branch", authURL, dst); err != nil {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return SourceInfo{}, err
 		}
-		// Store the URL without the token so it never sits in .git/config.
-		if err := git.run(dst, "remote", "set-url", "origin", opts.CloneURL); err != nil {
+		if err := git.run(dst, "init", "-q"); err != nil {
 			return SourceInfo{}, err
 		}
+		// The URL without the token, so it never sits in .git/config.
+		if err := git.run(dst, "remote", "add", "origin", opts.CloneURL); err != nil {
+			return SourceInfo{}, err
+		}
+	}
+
+	if opts.Commit != "" {
+		opts.log(fmt.Sprintf("Fetching commit %s from %s", ref[:7], opts.CloneURL))
 	} else {
 		opts.log(fmt.Sprintf("Fetching latest %s from %s", branch, opts.CloneURL))
-		// Fetch from the URL directly (not "origin") so a fresh token is used
-		// every time; installation tokens expire after an hour.
-		if err := git.run(dst, "fetch", "--depth", "1", authURL, branch); err != nil {
-			return SourceInfo{}, err
-		}
-		if err := git.run(dst, "reset", "--hard", "FETCH_HEAD"); err != nil {
-			return SourceInfo{}, err
-		}
-		if err := git.run(dst, "clean", "-fdx"); err != nil {
-			return SourceInfo{}, err
-		}
+	}
+	// Fetch from the URL directly (not "origin") so a fresh token is used
+	// every time; installation tokens expire after an hour. GitHub serves
+	// any commit by SHA, so the same shallow fetch works for exact commits.
+	if err := git.run(dst, "fetch", "--depth", "1", authURL, ref); err != nil {
+		return SourceInfo{}, err
+	}
+	if err := git.run(dst, "reset", "--hard", "FETCH_HEAD"); err != nil {
+		return SourceInfo{}, err
+	}
+	if err := git.run(dst, "clean", "-fdx"); err != nil {
+		return SourceInfo{}, err
 	}
 
 	commit, _ := git.output(dst, "rev-parse", "--short", "HEAD")
 	message, _ := git.output(dst, "log", "-1", "--pretty=%s")
 	opts.log(fmt.Sprintf("Checked out %s @ %s", branch, commit))
+	full, _ := git.output(dst, "rev-parse", "HEAD")
 
-	return SourceInfo{Path: dst, Commit: commit, CommitMessage: message}, nil
+	return SourceInfo{Path: dst, Commit: commit, FullCommit: full, CommitMessage: message}, nil
 }
 
 // withToken puts the token into an https clone URL as GitHub expects:

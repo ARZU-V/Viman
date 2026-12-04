@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { Link } from "react-router-dom";
 import { clock, mbToGB, percent, timeAgo } from "../lib/format";
 import { postJSON } from "../lib/api";
 import { DeploymentProgress } from "./DeploymentProgress";
@@ -347,7 +348,10 @@ export function ProjectsTable({ apps, deployments, onImport, refetch }) {
                         <Icon.Globe size={14} />
                       </span>
                       <div className="min-w-0">
-                        <p className="truncate text-ink">{a.name}</p>
+                        <p className="flex items-center gap-2 truncate text-ink">
+                          {a.name}
+                          {a.prNumber > 0 && <span className="border border-accent/40 px-1 text-[9px] text-accent-text">PR #{a.prNumber}</span>}
+                        </p>
                         {a.publicUrl ? (
                           <a href={a.publicUrl} target="_blank" rel="noreferrer" className="text-[11px] text-muted hover:text-accent-text">
                             {a.domain}
@@ -373,6 +377,13 @@ export function ProjectsTable({ apps, deployments, onImport, refetch }) {
                   <td className="px-3 py-3.5 text-muted">{timeAgo(a.updatedAt)}</td>
                   <td className="px-5 py-3.5">
                     <div className="flex items-center justify-end gap-2">
+                      <Link
+                        to={`/build?app=${encodeURIComponent(a.parent || a.name)}`}
+                        title="Launch control: pick a commit, roll back, runtime logs, settings"
+                        className="border border-transparent p-1.5 text-muted transition hover:border-line hover:text-ink"
+                      >
+                        <Icon.Terminal size={13} />
+                      </Link>
                       <IconBtn title="Build logs" onClick={() => setLogsFor(a.lastDeploymentId)} disabled={!a.lastDeploymentId}>
                         <Icon.Logs size={13} />
                       </IconBtn>

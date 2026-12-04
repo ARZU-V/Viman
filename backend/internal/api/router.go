@@ -2,7 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"github.com/ARZU-V/viman/internal/assistant"
+	"github.com/ARZU-V/viman/internal/auth"
 	"log"
 	"net/http"
 	"time"
@@ -18,19 +19,23 @@ import (
 )
 
 type Handlers struct {
-	client  *github.Client
-	runtime runtimert.Runtime // nil when no container engine is reachable
-	proxy   proxy.Proxy       // nil when routing is disabled
-	deploy  *deploy.Service
+	assistant *assistant.Runner
+	auth      *auth.Service
+	client    *github.Client
+	runtime   runtimert.Runtime // nil when no container engine is reachable
+	proxy     proxy.Proxy       // nil when routing is disabled
+	deploy    *deploy.Service
+	// webhooks describes the webhook receiver for the dashboard.
+	webhooks WebhookInfo
 }
 
-type RuntimeRequest struct {
-	Name          string `json:"name"`
-	CloneURL      string `json:"cloneUrl"`
-	Branch        string `json:"branch"`
-	ContainerPort string `json:"containerPort"`
-	Action        string `json:"action"` // "build" | "start" | "stop"
+type WebhookInfo struct {
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url,omitempty"`
 }
+
+// SetWebhookInfo tells the dashboard where GitHub should send webhooks.
+func (h *Handlers) SetWebhookInfo(w WebhookInfo) { h.webhooks = w }
 
 func NewHandlers(client *github.Client, rt runtimert.Runtime, px proxy.Proxy, svc *deploy.Service) *Handlers {
 	return &Handlers{
@@ -111,86 +116,68 @@ func (h *Handlers) Platform(w http.ResponseWriter, r *http.Request) {
 		"runtime":    runtimeComp,
 		"proxy":      proxyComp,
 		"github":     component{Enabled: h.client != nil, Reachable: h.client != nil},
+		"webhooks":   h.webhooks,
 	})
 }
 
-// RuntimeAction is the original low-level build/start/stop endpoint. The
-// dashboard now uses POST /deploy, which runs all steps and routes a domain.
-func (h *Handlers) RuntimeAction(w http.ResponseWriter, r *http.Request) {
-	if h.runtime == nil {
-		writeError(w, http.StatusServiceUnavailable, "container runtime is not configured")
-		return
-	}
-
-	var req RuntimeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	if req.Name == "" {
-		writeError(w, http.StatusBadRequest, "repository name is required")
-		return
-	}
-
-	var (
-		res runtimert.Result
-		err error
-	)
-	switch req.Action {
-	case "build":
-		res, err = h.runtime.BuildImage(r.Context(), runtimert.BuildOptions{
-			Name: req.Name, CloneURL: req.CloneURL, Branch: req.Branch,
-		})
-	case "start":
-		res, err = h.runtime.StartContainer(r.Context(), req.Name, req.ContainerPort)
-	case "stop":
-		res, err = h.runtime.StopContainer(r.Context(), req.Name)
-	default:
-		writeError(w, http.StatusBadRequest, "action must be build, start, or stop")
-		return
-	}
-	if err != nil {
-		log.Printf("runtime action %s failed for %s: %v", req.Action, req.Name, err)
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"action": req.Action,
-		"data":   res,
-	})
-}
+// Origins the dashboard is served from (Vite dev server, built app).
+var allowedOrigins = []string{"http://localhost:5173", "http://localhost:3000"}
 
 func InitRouter(h *Handlers) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:5173", "http://localhost:3000"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedOrigins:   allowedOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Content-Type", "Authorization"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
 	r.Use(middleware.RequestID)
+	r.Use(rememberPeer) // before RealIP rewrites RemoteAddr
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 
 	r.Route("/api/v1", func(r chi.Router) {
-		// Quiet routes: the dashboard polls these every few seconds.
+		// Public: health check and login.
 		r.Get("/health", h.Health)
-		r.Get("/sysinfo", h.SysInfo)
-		r.Get("/deployments/{id}", h.GetDeployment)
-		r.Get("/deployments", h.ListDeployments)
-		r.Get("/apps", h.ListApps)
+		r.Get("/auth/status", h.AuthStatus)
+		r.With(middleware.Logger).Post("/auth/setup", h.AuthSetup)
+		r.With(middleware.Logger).Post("/auth/login", h.AuthLogin)
+		r.Post("/auth/logout", h.AuthLogout)
 
+		// Everything else needs a session cookie or an API token.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Logger)
+			r.Use(h.requireAuth)
+
+			// Quiet routes: the dashboard polls these every few seconds.
+			r.Get("/sysinfo", h.SysInfo)
 			r.Get("/platform", h.Platform)
-			r.Get("/repositories", h.ListRepositories)
-			r.Post("/deploy", h.Deploy)
-			r.Post("/apps/{name}/stop", h.StopApp)
-			r.With(middleware.Timeout(5*time.Minute)).Post("/runtime", h.RuntimeAction)
+			r.Get("/deployments/{id}", h.GetDeployment)
+			r.Get("/deployments", h.ListDeployments)
+			r.Get("/apps", h.ListApps)
+			r.Get("/apps/{name}/deployments", h.ListAppDeployments)
+			r.Get("/apps/{name}/logs", h.AppLogs)
+
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.Logger)
+				r.Get("/repositories", h.ListRepositories)
+				r.Post("/deploy", h.Deploy)
+				r.Get("/repositories/{owner}/{repo}/branches", h.ListBranches)
+				r.Get("/repositories/{owner}/{repo}/commits", h.ListCommits)
+				r.Post("/apps/{name}/stop", h.StopApp)
+				r.Delete("/apps/{name}", h.DeleteApp)
+				r.Patch("/apps/{name}/settings", h.UpdateAppSettings)
+				r.Post("/apps/{name}/rollback", h.RollbackApp)
+				r.Get("/apps/{name}/env", h.GetAppEnv)
+				r.Get("/assistant", h.AssistantInfo)
+				r.Post("/assistant/chat", h.AssistantChat)
+				r.Post("/assistant/models", h.AssistantModels)
+				r.Post("/auth/password", h.AuthPassword)
+				r.Get("/auth/tokens", h.ListTokens)
+				r.Post("/auth/tokens", h.CreateToken)
+				r.Delete("/auth/tokens/{id}", h.DeleteToken)
+			})
 		})
 	})
 	return r

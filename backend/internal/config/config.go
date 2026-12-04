@@ -17,6 +17,14 @@ type AppConfig struct {
 	Agent    Agent    `mapstructure:"agent"`
 	Domain   Domain   `mapstructure:"domain"`
 	Proxy    Proxy    `mapstructure:"proxy"`
+	Webhooks Webhooks `mapstructure:"webhooks"`
+}
+
+// Webhooks is the GitHub webhook receiver: a separate listener that serves
+// only POST /github, published at https://<subdomain>.<base>.
+type Webhooks struct {
+	Listen    string `mapstructure:"listen"`
+	Subdomain string `mapstructure:"subdomain"`
 }
 
 // Domain is where deployed apps are published: <app>.<Base>.
@@ -107,6 +115,8 @@ func ConfigRead() (AppConfig, error) {
 	v.SetDefault("proxy.enabled", true)
 	v.SetDefault("proxy.caddy_admin", "http://localhost:2019")
 	v.SetDefault("proxy.listen", ":80")
+	v.SetDefault("webhooks.listen", "127.0.0.1:3001")
+	v.SetDefault("webhooks.subdomain", "hooks")
 	//Auto check for Env Files
 	v.AutomaticEnv()
 	v.SetEnvPrefix("env")

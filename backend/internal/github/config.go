@@ -18,6 +18,9 @@ type GithubConfig struct {
 	ClientID       string
 	AppID          int64
 	InstallationID int64
+	// WebhookSecret verifies webhook deliveries (GITHUB_WEBHOOK_SECRET).
+	// Empty disables the webhook receiver.
+	WebhookSecret string
 }
 
 // LoadConfig reads process environment variables first, then a local .env
@@ -72,5 +75,6 @@ func LoadConfig() (GithubConfig, error) {
 		ClientID:       clientID,
 		AppID:          appID,
 		InstallationID: installationID,
+		WebhookSecret:  value("GITHUB_WEBHOOK_SECRET"),
 	}, nil
 }

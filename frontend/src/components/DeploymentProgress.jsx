@@ -8,8 +8,8 @@ import { Icon, StatusBadge } from "./ui";
 export const STEPS = [
   { key: "cloning", label: "Clone", hint: "Fetching the repository and preparing a Dockerfile…" },
   { key: "building", label: "Build", hint: "Building the image. First builds download base images and can take a few minutes." },
-  { key: "starting", label: "Start", hint: "Starting the container and waiting for it to stay up…" },
-  { key: "routing", label: "Route", hint: "Pointing the domain at the container through Caddy…" },
+  { key: "starting", label: "Start", hint: "Starting the new version next to the live one and health-checking it. The site stays up on the current version…" },
+  { key: "routing", label: "Route", hint: "Switching traffic to the new version. Caddy hands over gracefully, so no request is dropped…" },
   { key: "live", label: "Live", hint: "Liftoff!" },
 ];
 
