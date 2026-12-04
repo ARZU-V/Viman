@@ -3,6 +3,7 @@ import { postJSON } from "../lib/api";
 import { announceDeploy, claim, release } from "../lib/deployEvents";
 import { usePlatform } from "../hooks/usePlatform";
 import { DeploymentProgress, Spinner } from "./DeploymentProgress";
+import { EnvEditor, envPayload, loadEnvRows } from "./EnvEditor";
 import { LiftoffDialog } from "./LiftoffDialog";
 import { Icon, Modal } from "./ui";
 
@@ -37,6 +38,10 @@ export function DeployModal({ repo, onClose }) {
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [showLiftoff, setShowLiftoff] = useState(false);
+  // env: rows for EnvEditor; null while loading or if loading failed, in
+  // which case the deploy leaves the stored env untouched.
+  const [env, setEnv] = useState(null);
+  const [envError, setEnvError] = useState(null);
 
   // While this popup shows a deployment it "claims" it, so the global
   // watcher does not also toast / pop a dialog for it.
@@ -60,6 +65,16 @@ export function DeployModal({ repo, onClose }) {
     setResult(null);
     setError(null);
     setShowLiftoff(false);
+    setEnv(null);
+    setEnvError(null);
+
+    let cancelled = false;
+    loadEnvRows(slugify(repo.name))
+      .then((rows) => !cancelled && setEnv(rows))
+      .catch((err) => !cancelled && setEnvError(err.message));
+    return () => {
+      cancelled = true;
+    };
   }, [repo]);
 
   if (!repo || !form) return null;
@@ -79,6 +94,8 @@ export function DeployModal({ repo, onClose }) {
         branch: form.branch,
         containerPort: form.containerPort,
         subdomain: sub,
+        // Omitted when env did not load, so stored values are not wiped.
+        ...(env && { env: envPayload(env) }),
       });
       announceDeploy(d);
       setDeployment(d);
@@ -171,6 +188,14 @@ export function DeployModal({ repo, onClose }) {
               </div>
             </div>
 
+            {envError ? (
+              <p className="border border-warn/40 bg-warn/10 px-4 py-3 text-[12px] text-warn">
+                Could not load environment variables ({envError}). Deploying keeps the stored ones unchanged.
+              </p>
+            ) : (
+              <EnvEditor rows={env || []} onChange={setEnv} loading={env === null} />
+            )}
+
             <div className="panel flex items-center justify-between gap-4 bg-panel-2 px-4 py-3">
               <div className="flex items-center gap-3 text-[12px]">
                 <Icon.Globe size={15} className="text-accent-text" />
@@ -216,7 +241,7 @@ export function DeployModal({ repo, onClose }) {
               </p>
               <button
                 onClick={deploy}
-                disabled={submitting || !sub || !repo.cloneUrl}
+                disabled={submitting || !sub || !repo.cloneUrl || (env === null && !envError)}
                 className="btn-primary shrink-0 px-8 py-2.5 text-[13px]"
               >
                 {submitting ? <Spinner /> : <Icon.Rocket size={15} />}

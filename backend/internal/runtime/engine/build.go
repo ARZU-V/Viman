@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 
@@ -32,8 +33,23 @@ func (e *Engine) BuildImage(ctx context.Context, opts runtimert.BuildOptions) (r
 		return runtimert.Result{}, err
 	}
 
-	tag := runtimert.ImageTag(opts.Name)
-	err = e.build(ctx, src.Path, file.File, tag, log)
+	tag := opts.Tag
+	if tag == "" {
+		tag = runtimert.ImageTag(opts.Name, "")
+	}
+	tags := []string{tag}
+	if latest := runtimert.ImageTag(opts.Name, ""); latest != tag {
+		tags = append(tags, latest)
+	}
+	if len(opts.BuildArgs) > 0 {
+		names := make([]string, 0, len(opts.BuildArgs))
+		for k := range opts.BuildArgs {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		log(fmt.Sprintf("Build args: %s (the Dockerfile needs a matching ARG for each)", strings.Join(names, ", ")))
+	}
+	err = e.build(ctx, src.Path, file.File, tags, opts.BuildArgs, log)
 
 	if err != nil && file.Method == "docker init" && ctx.Err() == nil {
 		log(fmt.Sprintf("The docker init Dockerfile did not build (%v); retrying with the built-in generator", err))
@@ -41,7 +57,7 @@ func (e *Engine) BuildImage(ctx context.Context, opts runtimert.BuildOptions) (r
 		if err != nil {
 			return runtimert.Result{}, err
 		}
-		err = e.build(ctx, src.Path, file.File, tag, log)
+		err = e.build(ctx, src.Path, file.File, tags, opts.BuildArgs, log)
 	}
 	if err != nil {
 		return runtimert.Result{}, err
@@ -50,6 +66,7 @@ func (e *Engine) BuildImage(ctx context.Context, opts runtimert.BuildOptions) (r
 	return runtimert.Result{
 		ImageTag:      tag,
 		Commit:        src.Commit,
+		FullCommit:    src.FullCommit,
 		CommitMessage: src.CommitMessage,
 		ExposedPort:   file.Port,
 		Dockerfile:    file.Method,
@@ -60,17 +77,28 @@ func (e *Engine) BuildImage(ctx context.Context, opts runtimert.BuildOptions) (r
 // BuildKit, which modern Dockerfiles need for `RUN --mount=...` (docker init
 // generates those), and prints plain, readable progress. Without the CLI it
 // falls back to the classic builder over the API.
-func (e *Engine) build(ctx context.Context, dir, file, tag string, log func(string)) error {
-	log(fmt.Sprintf("Building image %s from %s", tag, file))
+func (e *Engine) build(ctx context.Context, dir, file string, tags []string, buildArgs map[string]string, log func(string)) error {
+	log(fmt.Sprintf("Building image %s from %s", tags[0], file))
 	if bin, err := exec.LookPath(e.kind); err == nil {
-		return buildWithCLI(ctx, bin, e.kind, dir, file, tag, log)
+		return buildWithCLI(ctx, bin, e.kind, dir, file, tags, buildArgs, log)
 	}
 	log(fmt.Sprintf("%s CLI not found; building through the API (classic builder, no BuildKit)", e.kind))
-	return e.buildWithAPI(ctx, dir, file, tag, log)
+	return e.buildWithAPI(ctx, dir, file, tags, buildArgs, log)
 }
 
-func buildWithCLI(ctx context.Context, bin, kind, dir, file, tag string, log func(string)) error {
-	args := []string{"build", "-f", file, "-t", tag}
+func buildWithCLI(ctx context.Context, bin, kind, dir, file string, tags []string, buildArgs map[string]string, log func(string)) error {
+	args := []string{"build", "-f", file}
+	for _, t := range tags {
+		args = append(args, "-t", t)
+	}
+	// "--build-arg KEY" without a value makes the CLI read it from its own
+	// environment, which keeps values off the command line (and out of the
+	// process list).
+	var argEnv []string
+	for k, v := range buildArgs {
+		args = append(args, "--build-arg", k)
+		argEnv = append(argEnv, k+"="+v)
+	}
 	if kind == "docker" {
 		args = append(args, "--progress=plain")
 	}
@@ -78,7 +106,7 @@ func buildWithCLI(ctx context.Context, bin, kind, dir, file, tag string, log fun
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), "DOCKER_BUILDKIT=1")
+	cmd.Env = append(append(cmd.Environ(), argEnv...), "DOCKER_BUILDKIT=1")
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -110,12 +138,17 @@ func buildWithCLI(ctx context.Context, bin, kind, dir, file, tag string, log fun
 	return nil
 }
 
-func (e *Engine) buildWithAPI(ctx context.Context, dir, file, tag string, log func(string)) error {
+func (e *Engine) buildWithAPI(ctx context.Context, dir, file string, tags []string, buildArgs map[string]string, log func(string)) error {
 	buildCtx := runtimert.TarDir(dir)
 	defer buildCtx.Close()
 
+	args := make(map[string]*string, len(buildArgs))
+	for k, v := range buildArgs {
+		args[k] = &v
+	}
 	resp, err := e.cli.ImageBuild(ctx, buildCtx, client.ImageBuildOptions{
-		Tags:        []string{tag},
+		Tags:        tags,
+		BuildArgs:   args,
 		Dockerfile:  file,
 		Remove:      true,
 		ForceRemove: true,

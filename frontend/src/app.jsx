@@ -9,7 +9,10 @@ import { Deployments } from "./pages/Deployments";
 import { Infrastructure } from "./pages/Infrastructure";
 import { Observability } from "./pages/Observability";
 import { Projects } from "./pages/Projects";
+import { Build } from "./pages/Build";
 import { Settings } from "./pages/Settings";
+import { Assistant } from "./components/Assistant";
+import { AuthGate } from "./components/AuthGate";
 
 function Layout() {
   const { pathname } = useLocation();
@@ -24,6 +27,8 @@ function Layout() {
       <ThemeModal />
       {/* deploy tracker, toasts and the Liftoff redirect, on every page */}
       <DeployCenter />
+      {/* Astro, the chat assistant (bring your own Anthropic key) */}
+      <Assistant />
     </ToastProvider>
   );
 }
@@ -36,6 +41,7 @@ const router = createBrowserRouter([
       { index: true, element: <Navigate to="/overview" replace /> },
       { path: "overview", element: <Overview /> },
       { path: "projects", element: <Projects /> },
+      { path: "build", element: <Build /> },
       { path: "deployments", element: <Deployments /> },
       { path: "infrastructure", element: <Infrastructure /> },
       { path: "observability", element: <Observability /> },
@@ -49,7 +55,9 @@ const router = createBrowserRouter([
 export function App() {
   return (
     <ThemeProvider>
-      <RouterProvider router={router} />
+      <AuthGate>
+        <RouterProvider router={router} />
+      </AuthGate>
     </ThemeProvider>
   );
 }
